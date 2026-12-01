@@ -2,13 +2,18 @@
 <html lang="es">
 <head>
 <meta charset="UTF-8"/>
-<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no"/>
+<meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; font-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'"/>
 <meta name="apple-mobile-web-app-capable" content="yes"/>
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"/>
 <meta name="apple-mobile-web-app-title" content="LottoSuggest"/>
 <title>LottoSuggest 6/40</title>
-<link href="https://fonts.googleapis.com/css2?family=Playfair+Display:wght@700;900&family=DM+Mono:wght@400;500&family=DM+Sans:wght@400;500;600&display=swap" rel="stylesheet"/>
 <style>
+/* Self-hosted fonts (SIL Open Font License) — no third-party requests */
+@font-face{font-family:'Playfair Display';font-weight:700 900;font-display:swap;src:url(fonts/playfair-display.woff2) format('woff2');}
+@font-face{font-family:'DM Sans';font-weight:400 600;font-display:swap;src:url(fonts/dm-sans.woff2) format('woff2');}
+@font-face{font-family:'DM Mono';font-weight:400;font-display:swap;src:url(fonts/dm-mono-400.woff2) format('woff2');}
+@font-face{font-family:'DM Mono';font-weight:500;font-display:swap;src:url(fonts/dm-mono-500.woff2) format('woff2');}
 :root {
   --bg0:#09090f; --bg1:#111120; --bg2:#1a1a2e;
   --gold:#fbbf24; --gold2:#f59e0b; --gold-dim:rgba(251,191,36,0.15);
@@ -81,7 +86,7 @@ input[type=range]{width:100%;margin-top:0.35rem;accent-color:var(--gold);}
 
 /* Text inputs */
 .text-input{width:100%;padding:0.55rem 0.75rem;border-radius:0.65rem;border:1px solid var(--border);
-  background:rgba(255,255,255,0.07);color:var(--text);font-family:var(--font-body);font-size:0.85rem;margin-top:0.3rem;}
+  background:rgba(255,255,255,0.07);color:var(--text);font-family:var(--font-body);font-size:16px;margin-top:0.3rem;}
 .text-input:focus{outline:1px solid var(--gold);}
 input[type=date].text-input{color-scheme:dark;}
 
@@ -298,7 +303,7 @@ function openDB(){
       if(!d.objectStoreNames.contains(STORE)) d.createObjectStore(STORE,{keyPath:'id'});
     };
     req.onsuccess=e=>{db=e.target.result;res(db);};
-    req.onerror=e=>rej(e);
+    req.onerror=e=>rej(e.target.error||new Error('IndexedDB'));
   });
 }
 function dbGetAll(){
@@ -306,28 +311,28 @@ function dbGetAll(){
     const tx=db.transaction(STORE,'readonly');
     const req=tx.objectStore(STORE).getAll();
     req.onsuccess=e=>res(e.target.result||[]);
-    req.onerror=e=>rej(e);
+    req.onerror=e=>rej(e.target.error||new Error('IndexedDB'));
   });
 }
 function dbPut(item){
   return new Promise((res,rej)=>{
     const tx=db.transaction(STORE,'readwrite');
     const req=tx.objectStore(STORE).put(item);
-    req.onsuccess=()=>res();req.onerror=e=>rej(e);
+    req.onsuccess=()=>res();req.onerror=e=>rej(e.target.error||new Error('IndexedDB'));
   });
 }
 function dbDelete(id){
   return new Promise((res,rej)=>{
     const tx=db.transaction(STORE,'readwrite');
     const req=tx.objectStore(STORE).delete(id);
-    req.onsuccess=()=>res();req.onerror=e=>rej(e);
+    req.onsuccess=()=>res();req.onerror=e=>rej(e.target.error||new Error('IndexedDB'));
   });
 }
 function dbClear(){
   return new Promise((res,rej)=>{
     const tx=db.transaction(STORE,'readwrite');
     const req=tx.objectStore(STORE).clear();
-    req.onsuccess=()=>res();req.onerror=e=>rej(e);
+    req.onsuccess=()=>res();req.onerror=e=>rej(e.target.error||new Error('IndexedDB'));
   });
 }
 
@@ -356,6 +361,33 @@ function pickRandom(pool,n){
   const p=[...pool],chosen=[];
   while(chosen.length<n&&p.length){const i=secureRandom(0,p.length-1);chosen.push(p.splice(i,1)[0]);}
   return chosen;
+}
+
+// ═══════════════════════════════════════════════════════════
+// VALIDATION & ESCAPING
+// ═══════════════════════════════════════════════════════════
+function escapeHTML(v){
+  return String(v).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+// Strict YYYY-MM-DD that is a real calendar date
+function isValidFecha(f){
+  if(typeof f!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(f))return false;
+  const[y,m,d]=f.split('-').map(Number);
+  const dt=new Date(Date.UTC(y,m-1,d));
+  return dt.getUTCFullYear()===y&&dt.getUTCMonth()===m-1&&dt.getUTCDate()===d;
+}
+// Parses a single lotto number: whole integer 1–40 written as plain digits, else NaN
+function parseLottoNum(v){
+  const s=String(v).trim();
+  if(!/^\d{1,2}$/.test(s))return NaN;
+  const n=Number(s);
+  return n>=1&&n<=40?n:NaN;
+}
+function isValidNumeros(ns){
+  return Array.isArray(ns)&&ns.length===6&&ns.every(n=>Number.isInteger(n)&&n>=1&&n<=40)&&new Set(ns).size===6;
+}
+function isValidSorteo(s){
+  return s&&(typeof s.id==='number'&&Number.isFinite(s.id))&&isValidFecha(s.fecha)&&isValidNumeros(s.numeros);
 }
 
 // ═══════════════════════════════════════════════════════════
@@ -424,6 +456,7 @@ function analyzeByMonth(s){
   const md=Array.from({length:12},(_,i)=>({month:MN[i],count:0,nf:{}}));
   s.forEach(x=>{
     const m=new Date(x.fecha+'T12:00:00').getMonth();
+    if(!md[m])return; // ignore unparseable dates instead of crashing
     md[m].count++;
     x.numeros.forEach(n=>{md[m].nf[n]=(md[m].nf[n]||0)+1;});
   });
@@ -694,9 +727,9 @@ function renderGenerar(){
       <span class="match-count">${compareResult.matchCounts[k]}</span>
     </div>`).join('')}
     ${compareResult.bestMatch?`<div style="margin-top:0.75rem;background:rgba(251,191,36,0.07);border:1px solid rgba(251,191,36,0.25);border-radius:0.75rem;padding:0.65rem">
-      <div style="font-size:0.65rem;color:var(--muted);margin-bottom:0.4rem">Mejor coincidencia (${compareResult.maxMatches} números) — ${compareResult.bestMatch.fecha}</div>
+      <div style="font-size:0.65rem;color:var(--muted);margin-bottom:0.4rem">Mejor coincidencia (${compareResult.maxMatches} números) — ${escapeHTML(compareResult.bestMatch.fecha)}</div>
       <div class="balls-row">${compareResult.bestMatch.numeros.map(n=>{
-        const inp=compareNums.map(Number).includes(n);
+        const inp=compareNums.map(parseLottoNum).includes(n);
         return `<div class="best-ball ${inp?'match':'no-match'}">${n}</div>`;
       }).join('')}</div>
       <div style="font-size:0.6rem;color:var(--muted);opacity:0.5;margin-top:0.35rem">🟡 = coincide con tu boleto</div>
@@ -732,6 +765,7 @@ function renderGenerar(){
         <div><label class="label">Fijar números (máx 2)</label><input class="text-input" type="text" value="${genFixed}" placeholder="Ej: 7, 13" oninput="genFixed=this.value"/></div>
         <div><label class="label">Excluir números</label><input class="text-input" type="text" value="${genExcluded}" placeholder="Ej: 1, 2, 3" oninput="genExcluded=this.value"/></div>
       </div>
+      ${genError?`<div class="error-box" style="margin-bottom:0.5rem">${escapeHTML(genError)}</div>`:''}
       <button class="btn-primary" onclick="doGenerate()">✨ GENERAR BOLETOS</button>
     </div>
     ${ticketsHTML}
@@ -744,7 +778,16 @@ function renderGenerar(){
 }
 
 function parseNums(str){
-  return str.split(',').map(s=>parseInt(s.trim())).filter(n=>!isNaN(n)&&n>=1&&n<=40);
+  return [...new Set(str.split(',').map(parseLottoNum).filter(n=>!isNaN(n)))];
+}
+
+// Returns an error message if the fixed/excluded settings can't produce a 6-number ticket
+function generationError(){
+  const fixed=parseNums(genFixed).slice(0,2);
+  const excluded=parseNums(genExcluded);
+  if(fixed.some(n=>excluded.includes(n)))return'Un número no puede estar fijado y excluido a la vez.';
+  if(40-excluded.length<6)return`Excluiste ${excluded.length} números; deben quedar al menos 6 disponibles.`;
+  return null;
 }
 
 function setCount(v){genCount=+v;renderGenerar();}
@@ -756,11 +799,21 @@ function makeTicket(){
   const fixed=parseNums(genFixed).slice(0,2);
   const excluded=parseNums(genExcluded);
   const isP=STRATS.pattern.some(s=>s.id===genStrategy);
-  if(isP&&canUsePattern())return generatePattern(genStrategy,analysis,fixed,excluded);
-  return generateBasic(isP?'random':genStrategy,fixed,excluded);
+  let t=isP&&canUsePattern()?generatePattern(genStrategy,analysis,fixed,excluded)
+    :generateBasic(isP?'random':genStrategy,fixed,excluded);
+  t=[...new Set(t)];
+  // Safety net: top up from any allowed number if a strategy came up short
+  if(t.length<6){
+    const rest=Array.from({length:40},(_,i)=>i+1).filter(n=>!excluded.includes(n)&&!t.includes(n));
+    t.push(...pickRandom(rest,6-t.length));
+  }
+  return t.slice(0,6).sort((a,b)=>a-b);
 }
 
+let genError='';
 function doGenerate(){
+  genError=generationError()||'';
+  if(genError){renderGenerar();return;}
   currentTickets=Array.from({length:genCount},makeTicket);
   sessionFavorites.clear();
   sessionHistory=[...currentTickets,...sessionHistory].slice(0,50);
@@ -768,6 +821,8 @@ function doGenerate(){
 }
 
 function regenOne(i){
+  genError=generationError()||'';
+  if(genError){renderGenerar();return;}
   currentTickets[i]=makeTicket();
   sessionFavorites.delete(i);
   renderGenerar();
@@ -781,9 +836,9 @@ function runMC(){
 function setCmpNum(i,v){compareNums[i]=v;compareResult=null;}
 
 function doCompare(){
-  const nums=compareNums.map(Number);
+  const nums=compareNums.map(parseLottoNum);
   const err=document.getElementById('cmp-error');
-  if(nums.some(isNaN)||nums.some(n=>n<1||n>40)){err.textContent='Ingresa 6 números válidos entre 1 y 40.';err.style.display='block';return;}
+  if(nums.some(isNaN)){err.textContent='Ingresa 6 números válidos entre 1 y 40.';err.style.display='block';return;}
   if(new Set(nums).size!==6){err.textContent='Los 6 números deben ser distintos.';err.style.display='block';return;}
   err.style.display='none';
   compareResult=compareWithHistory(nums.sort((a,b)=>a-b),sorteos);
@@ -992,7 +1047,7 @@ function renderGestion(){
               <button class="btn-edit" onclick="startEdit(${s.id})">Editar</button>
               <button class="btn-del" onclick="doDelete(${s.id})">Eliminar</button>
             </div>
-            <div class="sorteo-fecha">${s.fecha}</div>
+            <div class="sorteo-fecha">${escapeHTML(s.fecha)}</div>
           </div>
           <div style="clear:both"></div>
           ${ballsRowHTML(s.numeros,null,'sm')}
@@ -1011,10 +1066,12 @@ function cancelEdit(){gestionEditId=null;gestionFecha='';gestionNums=['','','','
 
 function validateGestion(){
   if(!gestionFecha)return'La fecha es requerida.';
-  const p=gestionNums.map(n=>parseInt(n));
-  if(p.some(isNaN))return'Todos los 6 números son requeridos.';
-  if(p.some(n=>n<1||n>40))return'Números deben estar entre 1 y 40.';
+  if(!isValidFecha(gestionFecha))return'La fecha no es válida.';
+  if(gestionNums.some(n=>String(n).trim()===''))return'Todos los 6 números son requeridos.';
+  const p=gestionNums.map(parseLottoNum);
+  if(p.some(isNaN))return'Los números deben ser enteros entre 1 y 40.';
   if(new Set(p).size!==6)return'Los números no pueden repetirse.';
+  if(sorteos.some(s=>s.fecha===gestionFecha&&s.id!==gestionEditId))return'Ya existe un sorteo con esa fecha.';
   return null;
 }
 
@@ -1022,7 +1079,7 @@ async function doSave(){
   const err=validateGestion();
   if(err){gestionError=err;gestionSuccess='';renderGestion();return;}
   gestionError='';
-  const ns=gestionNums.map(Number).sort((a,b)=>a-b);
+  const ns=gestionNums.map(parseLottoNum).sort((a,b)=>a-b);
   if(gestionEditId!==null){
     const idx=sorteos.findIndex(s=>s.id===gestionEditId);
     if(idx!==-1){sorteos[idx]={id:gestionEditId,fecha:gestionFecha,numeros:ns};await dbPut(sorteos[idx]);}
@@ -1059,31 +1116,36 @@ function doImportCSV(input){
   const file=input.files[0];if(!file)return;
   const reader=new FileReader();
   reader.onload=async e=>{
-    const lines=e.target.result.trim().split('\n').filter(Boolean);
-    const imported=[];let skipped=0;
+    const lines=String(e.target.result).trim().split(/\r?\n/).filter(l=>l.trim());
+    const existFechas=new Set(sorteos.map(s=>s.fecha));
+    const newOnes=[];let skipped=0,dupes=0;
     lines.forEach(line=>{
       const parts=line.split(',').map(s=>s.trim());if(parts.length<7){skipped++;return;}
-      const[f,...rest]=parts;const ns=rest.slice(0,6).map(Number);
-      if(ns.some(isNaN)||ns.some(n=>n<1||n>40)||new Set(ns).size!==6){skipped++;return;}
-      imported.push({id:Date.now()+Math.random(),fecha:f,numeros:ns.sort((a,b)=>a-b)});
+      const[f,...rest]=parts;const ns=rest.slice(0,6).map(parseLottoNum);
+      if(!isValidFecha(f)||!isValidNumeros(ns)){skipped++;return;}
+      if(existFechas.has(f)){dupes++;return;}
+      existFechas.add(f); // also de-duplicates dates within the same file
+      newOnes.push({id:Date.now()+Math.random(),fecha:f,numeros:ns.sort((a,b)=>a-b)});
     });
-    const existFechas=new Set(sorteos.map(s=>s.fecha));
-    const newOnes=imported.filter(x=>!existFechas.has(x.fecha));
     for(const item of newOnes){sorteos.push(item);await dbPut(item);}
     sorteos.sort((a,b)=>new Date(b.fecha)-new Date(a.fecha));
     analysis=sorteos.length>=10?analyzePatterns(sorteos):null;
     updateBadge();
-    gestionSuccess=`✅ ${newOnes.length} sorteos importados. ${skipped} filas omitidas.`;
+    gestionSuccess=`✅ ${newOnes.length} sorteos importados. ${skipped} filas inválidas omitidas${dupes?`, ${dupes} fechas duplicadas omitidas`:''}.`;
     gestionError='';renderGestion();
   };
+  reader.onerror=()=>{gestionError='No se pudo leer el archivo.';gestionSuccess='';renderGestion();};
   reader.readAsText(file);input.value='';
 }
 
 function doExportCSV(){
-  const content=sorteos.map(s=>`${s.fecha},${s.numeros.join(',')}`).join('\n');
+  // Only validated records are exported, so no cell can start with a spreadsheet formula
+  const content=sorteos.filter(isValidSorteo).map(s=>`${s.fecha},${s.numeros.join(',')}`).join('\n');
   const blob=new Blob([content],{type:'text/csv'});
-  const a=document.createElement('a');a.href=URL.createObjectURL(blob);
+  const url=URL.createObjectURL(blob);
+  const a=document.createElement('a');a.href=url;
   a.download='sorteos_historicos.csv';a.click();
+  setTimeout(()=>URL.revokeObjectURL(url),1000);
 }
 
 // ═══════════════════════════════════════════════════════════
@@ -1114,14 +1176,19 @@ async function init(){
   try{
     await openDB();
     const data=await dbGetAll();
-    sorteos=data.sort((a,b)=>new Date(b.fecha)-new Date(a.fecha));
+    // Remove records saved by older versions without validation (bad dates,
+    // decimal numbers, or injected HTML from a malicious CSV)
+    const invalid=data.filter(s=>!isValidSorteo(s));
+    for(const s of invalid){if(s&&s.id!==undefined)await dbDelete(s.id);}
+    if(invalid.length)gestionError=`⚠️ Se eliminaron ${invalid.length} sorteos guardados con datos inválidos (fecha o números).`;
+    sorteos=data.filter(isValidSorteo).sort((a,b)=>new Date(b.fecha)-new Date(a.fecha));
     analysis=sorteos.length>=10?analyzePatterns(sorteos):null;
     updateBadge();
     document.getElementById('loading').style.display='none';
     document.getElementById('app').style.display='flex';
     showTab('generar');
   }catch(err){
-    document.getElementById('loading').innerHTML=`<div style="font-size:2rem">⚠️</div><p style="color:#fca5a5">Error al cargar: ${err.message}</p>`;
+    document.getElementById('loading').innerHTML=`<div style="font-size:2rem">⚠️</div><p style="color:#fca5a5">Error al cargar: ${escapeHTML(err&&err.message||err)}</p>`;
   }
 }
 
