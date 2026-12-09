@@ -393,14 +393,27 @@ function isValidSorteo(s){
 // ═══════════════════════════════════════════════════════════
 // ANALYSIS FUNCTIONS
 // ═══════════════════════════════════════════════════════════
+// Ranks 1–40 from hottest to coldest. Ties in frequency are broken by recency
+// (seen more recently = hotter), then by a pseudo-random order derived from the
+// data — never by the number's own value, which used to bias low numbers to "hot".
+function rankByHeat(s,freq){
+  const lastSeen={};for(let i=1;i<=40;i++)lastSeen[i]=-1;
+  const byDate=[...s].sort((a,b)=>a.fecha<b.fecha?-1:a.fecha>b.fecha?1:0);
+  let seed=byDate.length>>>0;
+  byDate.forEach((x,idx)=>x.numeros.forEach(n=>{lastSeen[n]=idx;seed=(Math.imul(seed,31)+n)>>>0;}));
+  const tieKey=n=>{let h=(seed^Math.imul(n,0x9E3779B1))>>>0;
+    h=Math.imul(h^(h>>>16),0x85EBCA6B);h=Math.imul(h^(h>>>13),0xC2B2AE35);return(h^(h>>>16))>>>0;};
+  return Array.from({length:40},(_,i)=>i+1)
+    .sort((a,b)=>freq[b]-freq[a]||lastSeen[b]-lastSeen[a]||tieKey(a)-tieKey(b));
+}
+
 function analyzePatterns(s){
   if(!s.length)return null;
   const freq={};for(let i=1;i<=40;i++)freq[i]=0;
   s.forEach(x=>x.numeros.forEach(n=>freq[n]++));
-  const sorted=Object.entries(freq).sort((a,b)=>b[1]-a[1]);
-  const half=Math.ceil(sorted.length/2);
-  const hotSet=new Set(sorted.slice(0,half).map(([n])=>+n));
-  const coldSet=new Set(sorted.slice(half).map(([n])=>+n));
+  const ranked=rankByHeat(s,freq);
+  const hotSet=new Set(ranked.slice(0,20));
+  const coldSet=new Set(ranked.slice(20));
   const pc={'hot-hot':0,'hot-cold':0,'cold-cold':0};
   const qt={'hot-low':0,'hot-high':0,'cold-low':0,'cold-high':0};
   s.forEach(x=>{
@@ -463,28 +476,34 @@ function analyzeByMonth(s){
   return md.map(m=>({...m,topNum:m.count===0?null:+Object.entries(m.nf).sort((a,b)=>b[1]-a[1])[0]?.[0]}));
 }
 
+// Randomness test: simulates `iters` purely random histories with the same number of
+// draws and measures how often chance alone is at least as uneven as the real data.
+// Answers "are the hot numbers really hot, or just luck?" — it does not predict draws.
 function runMonteCarlo(s,iters=10000){
   if(!s.length)return null;
-  const tn=s.length*6;
+  const n=s.length,expected=n*6/40;
   const freq={};for(let i=1;i<=40;i++)freq[i]=0;
-  s.forEach(x=>x.numeros.forEach(n=>freq[n]++));
-  const fs=Object.entries(freq).sort((a,b)=>b[1]-a[1]);
-  const hotSet=new Set(fs.slice(0,20).map(([n])=>+n));
-  const tHot=s.reduce((a,x)=>a+x.numeros.filter(n=>hotSet.has(n)).length,0)/tn;
-  const tLow=s.reduce((a,x)=>a+x.numeros.filter(n=>n<=20).length,0)/tn;
-  const tEven=s.reduce((a,x)=>a+x.numeros.filter(n=>n%2===0).length,0)/tn;
-  const score=t=>1-(Math.abs(t.filter(n=>hotSet.has(n)).length/6-tHot)+
-    Math.abs(t.filter(n=>n<=20).length/6-tLow)+Math.abs(t.filter(n=>n%2===0).length/6-tEven))/3;
-  const ns={};for(let i=1;i<=40;i++)ns[i]=0;let ts=0;
+  s.forEach(x=>x.numeros.forEach(k=>freq[k]++));
+  const spread=f=>{let c=0;for(let k=1;k<=40;k++){const d=f[k]-expected;c+=d*d;}return c/expected;}; // chi-square
+  const obsSpread=spread(freq);
+  let obsMax=0;for(let k=1;k<=40;k++)if(freq[k]>obsMax)obsMax=freq[k];
+  // Math.random is fine here: this is a statistical simulation, not ticket generation
+  const sim=new Int32Array(41),pool=new Int8Array(40);for(let k=0;k<40;k++)pool[k]=k+1;
+  let spreadGE=0,maxGE=0;
   for(let it=0;it<iters;it++){
-    const pool=[...Array.from({length:40},(_,i)=>i+1)],t=[];
-    while(t.length<6){const i=secureRandom(0,pool.length-1);t.push(pool.splice(i,1)[0]);}
-    const sc=score(t);t.forEach(n=>ns[n]+=sc);ts+=sc;
+    sim.fill(0);
+    for(let d=0;d<n;d++){
+      // partial Fisher–Yates: a uniform 6-of-40 draw (valid from any starting permutation)
+      for(let j=0;j<6;j++){const r=j+Math.floor(Math.random()*(40-j));const t=pool[r];pool[r]=pool[j];pool[j]=t;sim[t]++;}
+    }
+    let m=0;for(let k=1;k<=40;k++)if(sim[k]>m)m=sim[k];
+    if(spread(sim)>=obsSpread-1e-9)spreadGE++;
+    if(m>=obsMax)maxGE++;
   }
-  const mf={};for(let i=1;i<=40;i++)mf[i]=+(ns[i]/ts*100).toFixed(2);
-  const ms=Object.entries(mf).sort((a,b)=>b[1]-a[1]);
-  return{mcFreq:mf,topNums:ms.slice(0,10).map(([n,sc])=>({number:+n,score:sc})),
-    targetHotPct:tHot,targetLowPct:tLow,targetEvenPct:tEven};
+  return{iters,draws:n,expected,obsMax,
+    pctAsUneven:spreadGE/iters,   // share of random histories at least as uneven overall
+    pctMaxAsHigh:maxGE/iters,     // share where some number appears at least obsMax times
+    top:rankByHeat(s,freq).slice(0,10).map(k=>({number:k,count:freq[k]}))};
 }
 
 function compareWithHistory(ticket,s){
@@ -525,23 +544,37 @@ function generateBasic(strategy,fixed=[],excluded=[]){
   return chosen.sort((a,b)=>a-b);
 }
 
+// Target mix of each pattern strategy (category → how many of the 6 numbers)
+const PATTERN_QUOTAS={
+  'dominant-hot':[['hot',4],['cold',2]],
+  'dominant-cold':[['hot',2],['cold',4]],
+  'balanced-hot-cold':[['hot',3],['cold',3]],
+  'hot-high_cold-low':[['hotHigh',3],['coldLow',3]],
+  'hot-low_cold-high':[['hotLow',3],['coldHigh',3]],
+};
+function autoPattern(an){
+  return an.structuralPattern!=='mixed'?an.structuralPattern:an.dominant==='hot-hot'?'dominant-hot':an.dominant==='cold-cold'?'dominant-cold':'balanced-hot-cold';
+}
+
 function generatePattern(pattern,an,fixed=[],excluded=[]){
   if(!an)return generateBasic('random',fixed,excluded);
-  const{hotSet,coldSet}=an;
+  if(pattern==='structural-auto')return generatePattern(autoPattern(an),an,fixed,excluded);
+  const{hotSet}=an;
+  const cats={
+    hot:n=>hotSet.has(n),cold:n=>!hotSet.has(n),
+    hotHigh:n=>hotSet.has(n)&&n>20,hotLow:n=>hotSet.has(n)&&n<=20,
+    coldHigh:n=>!hotSet.has(n)&&n>20,coldLow:n=>!hotSet.has(n)&&n<=20,
+  };
   const all=Array.from({length:40},(_,i)=>i+1).filter(n=>!excluded.includes(n));
-  const chosen=[...fixed.filter(n=>n>=1&&n<=40&&!excluded.includes(n))];
-  const rem=()=>all.filter(n=>!chosen.includes(n));
-  const fill=(pool,need)=>pickRandom(pool,need).forEach(n=>chosen.push(n));
-  if(pattern==='dominant-hot'){fill(rem().filter(n=>hotSet.has(n)),Math.min(4,rem().filter(n=>hotSet.has(n)).length));fill(rem().filter(n=>coldSet.has(n)),6-chosen.length);}
-  else if(pattern==='dominant-cold'){fill(rem().filter(n=>coldSet.has(n)),Math.min(4,rem().filter(n=>coldSet.has(n)).length));fill(rem().filter(n=>hotSet.has(n)),6-chosen.length);}
-  else if(pattern==='balanced-hot-cold'){fill(rem().filter(n=>hotSet.has(n)),Math.min(3,rem().filter(n=>hotSet.has(n)).length));fill(rem().filter(n=>coldSet.has(n)),6-chosen.length);}
-  else if(pattern==='hot-high_cold-low'){fill(rem().filter(n=>hotSet.has(n)&&n>20),Math.min(3,rem().filter(n=>hotSet.has(n)&&n>20).length));fill(rem().filter(n=>coldSet.has(n)&&n<=20),Math.min(3,rem().filter(n=>coldSet.has(n)&&n<=20).length));}
-  else if(pattern==='hot-low_cold-high'){fill(rem().filter(n=>hotSet.has(n)&&n<=20),Math.min(3,rem().filter(n=>hotSet.has(n)&&n<=20).length));fill(rem().filter(n=>coldSet.has(n)&&n>20),Math.min(3,rem().filter(n=>coldSet.has(n)&&n>20).length));}
-  else if(pattern==='structural-auto'){
-    const auto=an.structuralPattern!=='mixed'?an.structuralPattern:an.dominant==='hot-hot'?'dominant-hot':an.dominant==='cold-cold'?'dominant-cold':'balanced-hot-cold';
-    return generatePattern(auto,an,fixed,excluded);
-  }
-  fill(rem(),6-chosen.length);
+  const chosen=[...new Set(fixed.filter(n=>n>=1&&n<=40&&!excluded.includes(n)))];
+  // Fixed numbers count toward their category's quota
+  const quotas=(PATTERN_QUOTAS[pattern]||[]).map(([c,k])=>({test:cats[c],need:Math.max(0,k-chosen.filter(cats[c]).length)}));
+  // A fixed number outside every category still uses a slot: trim the largest remaining quota
+  const slots=6-chosen.length;
+  while(quotas.reduce((a,q)=>a+q.need,0)>slots)quotas.reduce((a,q)=>q.need>a.need?q:a).need--;
+  quotas.forEach(q=>pickRandom(all.filter(n=>q.test(n)&&!chosen.includes(n)),q.need).forEach(n=>chosen.push(n)));
+  // Top up if exclusions emptied a category
+  pickRandom(all.filter(n=>!chosen.includes(n)),6-chosen.length).forEach(n=>chosen.push(n));
   return chosen.sort((a,b)=>a-b).slice(0,6);
 }
 
@@ -611,6 +644,7 @@ const PATTERN_LABELS={
 function canUsePattern(){return analysis&&sorteos.length>=10;}
 
 function renderGenerar(){
+  if(mcResult&&mcResult.draws!==sorteos.length)mcResult=null; // data changed since last simulation
   const canP=canUsePattern();
   const isPatStrat=STRATS.pattern.some(s=>s.id===genStrategy);
 
@@ -646,12 +680,12 @@ function renderGenerar(){
   const ticketsHTML=currentTickets.length===0?'':`
     <div class="card">
       <div class="card-title">🎱 Tus Boletos</div>
-      ${currentTickets.map((t,i)=>{
+      ${currentTickets.map(({nums:t,label},i)=>{
         const fav=sessionFavorites.has(i);
         const hc=canP?`<div class="ticket-stats"><span>🔥${t.filter(n=>analysis.hotSet.has(n)).length}</span><span>❄️${t.filter(n=>analysis.coldSet.has(n)).length}</span><span>⬆️${t.filter(n=>n>20).length}</span><span>⬇️${t.filter(n=>n<=20).length}</span></div>`:'';
         return `<div class="ticket${fav?' fav':''}">
           <div class="ticket-header">
-            <div><div class="ticket-label">Boleto #${i+1}</div><div class="ticket-sublabel">${PATTERN_LABELS[genStrategy]}</div></div>
+            <div><div class="ticket-label">Boleto #${i+1}</div><div class="ticket-sublabel">${escapeHTML(label)}</div></div>
             <div class="ticket-actions">
               <button onclick="toggleFav(${i})" title="Favorito">${fav?'⭐':'☆'}</button>
               <button onclick="regenOne(${i})" title="Regenerar">🔄</button>
@@ -680,6 +714,7 @@ function renderGenerar(){
         ${analysis.structuralPattern==='hot-high_cold-low'?'🔥 Altos calientes':analysis.structuralPattern==='hot-low_cold-high'?'🔥 Bajos calientes':'⚖️ Sin correlación'}
       </span>
     </div>
+    ${sorteos.length<30?`<div style="font-size:0.65rem;color:var(--muted);margin-top:0.45rem">⚠️ Con menos de 30 sorteos muchos números empatan en frecuencia, así que la clasificación caliente/frío es poco fiable.</div>`:''}
   </div>`:'';
 
   // History
@@ -692,24 +727,28 @@ function renderGenerar(){
 
   // Monte Carlo
   const mcHTML=canP?`<div class="card">
-    <div class="card-title">🎲 Simulación Monte Carlo</div>
-    <div class="card-sub">Genera 10,000 boletos y evalúa cuáles se acercan al perfil histórico ganador. No predice resultados.</div>
+    <div class="card-title">🎲 Simulación Monte Carlo: ¿azar o tendencia?</div>
+    <div class="card-sub">Simula 10,000 historiales totalmente aleatorios de ${sorteos.length} sorteos y compara qué tan desiguales son sus frecuencias frente a tus datos reales. No predice resultados.</div>
     ${mcResult?`<div class="stat-grid g3" style="margin-bottom:0.75rem">
-      <div class="stat-box"><div class="stat-label">% Calientes objetivo</div><div class="stat-val" style="color:#ef4444;font-size:1.2rem">${Math.round(mcResult.targetHotPct*100)}%</div></div>
-      <div class="stat-box"><div class="stat-label">% Bajos objetivo</div><div class="stat-val" style="color:#38bdf8;font-size:1.2rem">${Math.round(mcResult.targetLowPct*100)}%</div></div>
-      <div class="stat-box"><div class="stat-label">% Pares objetivo</div><div class="stat-val" style="color:var(--gold);font-size:1.2rem">${Math.round(mcResult.targetEvenPct*100)}%</div></div>
+      <div class="stat-box"><div class="stat-label">Esperado por número</div><div class="stat-val" style="color:#38bdf8;font-size:1.2rem">${mcResult.expected.toFixed(1)}</div></div>
+      <div class="stat-box"><div class="stat-label">Máx. observado</div><div class="stat-val" style="color:#ef4444;font-size:1.2rem">${mcResult.obsMax}</div></div>
+      <div class="stat-box"><div class="stat-label">Azar igual o más desigual</div><div class="stat-val" style="color:var(--gold);font-size:1.2rem">${Math.round(mcResult.pctAsUneven*100)}%</div></div>
     </div>
-    <div style="font-size:0.65rem;color:var(--muted);letter-spacing:0.08em;text-transform:uppercase;margin-bottom:0.4rem">Top 10 por score estructural</div>
-    ${mcResult.topNums.map((item,i)=>`<div class="mc-row">
+    ${mcResult.pctAsUneven>=0.05
+      ?`<div class="success-box" style="margin-bottom:0.75rem">✅ Compatible con el azar: el ${Math.round(mcResult.pctAsUneven*100)}% de los historiales aleatorios son igual o más desiguales que el tuyo. Los números "calientes" no muestran una tendencia real.</div>`
+      :`<div class="warn-box" style="margin-bottom:0.75rem">⚠️ Tus datos son más desiguales que el ${Math.round((1-mcResult.pctAsUneven)*100)}% de los historiales aleatorios. Puede ser casualidad (ocurre 1 de cada 20 veces) o un error en los datos; aun así no permite predecir el próximo sorteo.</div>`}
+    <div style="font-size:0.65rem;color:var(--muted);letter-spacing:0.08em;text-transform:uppercase;margin-bottom:0.4rem">Top 10 más frecuentes (esperado ${mcResult.expected.toFixed(1)} c/u)</div>
+    ${mcResult.top.map((item,i)=>`<div class="mc-row">
       <span class="mc-rank">#${i+1}</span>
       ${ballHTML(item.number,analysis.hotSet,'sm')}
-      <div class="mc-track"><div class="mc-fill" style="width:${(item.score/mcResult.topNums[0].score*100).toFixed(0)}%"></div></div>
-      <span class="mc-score">${item.score.toFixed(1)}%</span>
+      <div class="mc-track"><div class="mc-fill" style="width:${(item.count/(mcResult.top[0].count||1)*100).toFixed(0)}%"></div></div>
+      <span class="mc-score">${item.count}×</span>
     </div>`).join('')}
-    <p style="font-size:0.6rem;color:var(--muted);opacity:0.5;text-align:center;margin-top:0.5rem">Resultados varían en cada ejecución</p>
+    <p style="font-size:0.65rem;color:var(--muted);margin-top:0.5rem">Que algún número salga ${mcResult.obsMax} veces o más ocurre en el ${Math.round(mcResult.pctMaxAsHigh*100)}% de los historiales al azar.</p>
+    <p style="font-size:0.6rem;color:var(--muted);opacity:0.5;text-align:center;margin-top:0.35rem">Los porcentajes varían un poco en cada ejecución</p>
     `:''}
     <button class="btn-gold-outline" style="width:100%;margin-top:0.5rem" onclick="runMC()" ${mcRunning?'disabled':''}>
-      ${mcRunning?'⏳ Simulando 10,000 boletos…':mcResult?'🔄 Volver a simular':'▶️ Ejecutar simulación'}
+      ${mcRunning?'⏳ Simulando 10,000 historiales…':mcResult?'🔄 Volver a simular':'▶️ Ejecutar simulación'}
     </button>
   </div>`:'';
 
@@ -783,8 +822,9 @@ function parseNums(str){
 
 // Returns an error message if the fixed/excluded settings can't produce a 6-number ticket
 function generationError(){
-  const fixed=parseNums(genFixed).slice(0,2);
+  const fixed=parseNums(genFixed);
   const excluded=parseNums(genExcluded);
+  if(fixed.length>2)return`Puedes fijar máximo 2 números (escribiste ${fixed.length}).`;
   if(fixed.some(n=>excluded.includes(n)))return'Un número no puede estar fijado y excluido a la vez.';
   if(40-excluded.length<6)return`Excluiste ${excluded.length} números; deben quedar al menos 6 disponibles.`;
   return null;
@@ -794,6 +834,14 @@ function setCount(v){genCount=+v;renderGenerar();}
 function setStratGroup(g){genStratGroup=g;genStrategy=STRATS[g][0].id;renderGenerar();}
 function setStrat(id){genStrategy=id;renderGenerar();}
 function toggleFav(i){if(sessionFavorites.has(i))sessionFavorites.delete(i);else sessionFavorites.add(i);renderGenerar();}
+
+// Label describing how a ticket was actually generated (stored with the ticket)
+function ticketLabel(){
+  const isP=STRATS.pattern.some(s=>s.id===genStrategy);
+  if(isP&&!canUsePattern())return'Aleatorio puro (patrón requiere 10+ sorteos)';
+  if(genStrategy==='structural-auto')return`Patrón auto → ${PATTERN_LABELS[autoPattern(analysis)]}`;
+  return PATTERN_LABELS[genStrategy];
+}
 
 function makeTicket(){
   const fixed=parseNums(genFixed).slice(0,2);
@@ -807,7 +855,7 @@ function makeTicket(){
     const rest=Array.from({length:40},(_,i)=>i+1).filter(n=>!excluded.includes(n)&&!t.includes(n));
     t.push(...pickRandom(rest,6-t.length));
   }
-  return t.slice(0,6).sort((a,b)=>a-b);
+  return{nums:t.slice(0,6).sort((a,b)=>a-b),label:ticketLabel()};
 }
 
 let genError='';
@@ -816,7 +864,7 @@ function doGenerate(){
   if(genError){renderGenerar();return;}
   currentTickets=Array.from({length:genCount},makeTicket);
   sessionFavorites.clear();
-  sessionHistory=[...currentTickets,...sessionHistory].slice(0,50);
+  sessionHistory=[...currentTickets.map(t=>t.nums),...sessionHistory].slice(0,50);
   renderGenerar();
 }
 
